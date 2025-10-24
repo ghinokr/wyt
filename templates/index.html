@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Watch Your Tongue - 실시간 모음 분석</title>
+    <script src="https://cdn.jsdelivr.net/npm/d3@7"></script>
+    <script src="https://cdn.jsdelivr.net/npm/heatmap.js@2.0.2/heatmap.min.js"></script>
+    <style>
+      :root {
+        --bg:#f1f5f9; --panel:#ffffff; --ink:#0f172a; --accent:#2563eb; --soft:#60a5fa33;
+      }
+      html,body{height:100%}
+      body{margin:0;background:var(--bg);color:var(--ink);font:14px/1.4 system-ui,-apple-system,Segoe UI,Roboto,sans-serif}
+      header{display:flex;align-items:center;gap:.75rem;justify-content:space-between;padding:1rem 1.25rem;border-bottom:1px solid #e5e7eb;background:#ffffff}
+      h1{font-size:1.1rem;margin:0;font-weight:700}
+      main{display:grid;grid-template-columns:1fr 3fr 1fr;gap:1rem;padding:1rem;height:calc(100vh - 60px)}
+      .card{background:var(--panel);border:1px solid #e5e7eb;border-radius:12px;padding:1rem; overflow-y: auto;}
+      .chart-container { position: relative; }
+      #heatmap-container { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+      .controls, #ai-feedback-card { text-align: center; }
+      .controls label{display:block;margin:.75rem 0 .25rem; font-weight: 600;}
+      .controls .row{display:flex;gap:.5rem;align-items:center;margin-top:.5rem; justify-content: center;}
+      button{background:#2563eb;border:0;color:#fff;padding:.6rem .9rem;border-radius:.6rem;font-weight:600;cursor:pointer}
+      button:hover{filter:brightness(1.06)}
+      button:disabled{opacity:.5;cursor:not-allowed}
+      .stat{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;background:#f8fafc;padding:.35rem .5rem;border-radius:.5rem;border:1px solid #e5e7eb}
+      .micbtn{width:64px;height:64px;border-radius:999px;border:0;background:#2563eb;color:#fff;display:flex;align-items:center;justify-content:center}
+      .micbtn.stop{background:#ef4444}
+      #chart{width:100%;height:100%}
+      .axis text{fill:#334155;font-size:12px}
+      .axis line,.axis path{stroke:#cbd5e1}
+      .livePoint {fill:#ef4444;stroke:#111827;stroke-width:1.5;}
+      .legend{font-size:16px;font-weight:700;fill:#1f2937;pointer-events:none;}
+      .target{stroke-width:2}
+      .pill{padding:.25rem .5rem;border:1px solid #334155;border-radius:.75rem;cursor:pointer; margin-bottom: .25rem; text-align: center;}
+      .pill.active{background:#334155; color: #fff;}
+      #targetVowelWrapper { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+      .all-button-container { grid-column: 1 / -1; }
+      #spectrogram-container { margin-top: 1rem; }
+      #spectrogram { width: 100%; height: 100px; background: #000; border-radius: .5rem; }
+      #ai-feedback-card {
+          display: flex;
+          flex-direction: column;
+      }
+      #ai-feedback-card > div:first-child {
+          flex: 1;
+      }
+      .feedback-section {
+          background-color: #f8fafc;
+          padding: 1rem;
+          border-radius: 8px;
+          margin-bottom: 2.5rem;
+      }
+      #ai-feedback-card h4 {
+          margin-top: 0;
+          margin-bottom: 0.75rem;
+          font-size: 0.9rem;
+          font-weight: 700;
+          color: #475569;
+          text-align: left;
+      }
+      #ai-feedback-card .feedback-content {
+          font-size: 1.1rem;
+          font-weight: 500;
+          color: var(--ink);
+          text-align: center;
+      }
+      #feedback-initial-message {
+          color: #64748b;
+          margin-bottom: 1.5rem;
+          font-size: 1rem;
+      }
+    </style>
+</head>
+<body>
+<header>
+  <h1>Watch Your Tongue</h1>
+</header>
+
+<main>
+  <section class="card controls">
+    <h2 style="margin-top:0">마이크 & 분석</h2>
+    <div class="row" style="justify-content:center">
+      <button id="controlButton" class="micbtn" title="Start/Stop">
+        <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 1a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"/>
+          <path d="M19 10a7 7 0 0 1-14 0"/>
+          <line x1="12" y1="19" x2="12" y2="23"/>
+          <line x1="8" y1="23" x2="16" y2="23"/>
+        </svg>
+      </button>
+    </div>
+    <label>현재 추정</label>
+    <div class="row">
+        <div id="results" class="stat">F1: - Hz, F2: - Hz</div>
+    </div>
+    <div id="spectrogram-container">
+        <canvas id="spectrogram"></canvas>
+    </div>
+
+    <label for="speakerType">화자 선택</label>
+    <div id="speakerType" class="row" style="gap:.4rem;flex-wrap:wrap"></div>
+
+    <label for="targetVowelWrapper">연습 대상(모음 선택)</label>
+    <div id="targetVowelWrapper" style="align-items: flex-start;">
+        <div id="all-button-container" class="all-button-container"></div>
+        <div id="en-vowels" style="display: flex; flex-direction: column;"></div>
+        <div id="ko-vowels" style="display: flex; flex-direction: column;"></div>
+    </div>
+  </section>
+
+  <section class="card chart-container">
+    <div id="heatmap-container"></div>
+    <svg id="chart" viewBox="0 0 900 640" preserveAspectRatio="xMidYMid meet"></svg>
+  </section>
+
+  <section id="ai-feedback-card" class="card">
+      <div style="flex: 1;">
+        <h2 style="margin-top:0">AI 피드백</h2>
+        <div id="feedback-initial-message">연습할 모음을 하나 선택하세요.</div>
+        <div class="feedback-section">
+            <h4>혀의 위치 (F2)</h4>
+            <div id="feedback-f2" class="feedback-content"></div>
+        </div>
+        <div class="feedback-section">
+            <h4>턱과 입 벌림 (F1)</h4>
+            <div id="feedback-f1" class="feedback-content"></div>
+        </div>
+      </div>
+      <div id="heatmap-new-container" style="flex: 1; border-top: 1px solid #e5e7eb; padding-top: 1rem; margin-top: 1rem; display: flex; flex-direction: column; align-items: center;"></div>
+  </section>
+</main>
+
+<script>
+    const controlButton = document.getElementById('controlButton');
+    const resultsDiv = document.getElementById('results');
+    const speakerTypeEl = document.getElementById('speakerType');
+    const allButtonContainerEl = document.getElementById('all-button-container');
+    const enVowelsEl = document.getElementById('en-vowels');
+    const koVowelsEl = document.getElementById('ko-vowels');
+    const spectrogramCanvas = document.getElementById('spectrogram');
+    const feedbackF1El = document.getElementById('feedback-f1');
+    const feedbackF2El = document.getElementById('feedback-f2');
+    const svg = d3.select('#chart');
+
+    let isRecording = false;
+    let audioContext, mic, micStream, scriptProcessor, socket, analyser, spectrogramFrameId;
+    let selectedTargets = [];
+    let currentSpeakerGroup = '성인 남자';
+    let emaF1 = 0, emaF2 = 0;
+    const SMOOTHING_ALPHA = 0.4;
+    let sessionPoints = [];
+    let heatmapInstance = null;
+
+    let inTargetSince = null;
+    let currentTargetVowel = null;
+    let successTriggeredForCurrentHold = false;
+    let framesOutside = 0;
+    const FRAMES_OUTSIDE_TOLERANCE = 3;
+
+    const VOWEL_TARGETS = {
+        "English": {
+            "성인 남자": {
+                "iː": { "F1": 285, "F2": 2350, "F1_min": 250, "F1_max": 320, "F2_min": 2200, "F2_max": 2500 },
+                "æ": { "F1": 675, "F2": 1750, "F1_min": 600, "F1_max": 750, "F2_min": 1600, "F2_max": 1900 },
+                "u": { "F1": 300, "F2": 825, "F1_min": 260, "F1_max": 340, "F2_min": 700, "F2_max": 950 },
+                "ɔː": { "F1": 575, "F2": 900, "F1_min": 500, "F1_max": 650, "F2_min": 800, "F2_max": 1000 },
+                "a": { "F1": 740, "F2": 1100, "F1_min": 680, "F1_max": 800, "F2_min": 1000, "F2_max": 1200 }
+            },
+            "성인 여자": {
+                "iː": { "F1": 320, "F2": 2800, "F1_min": 280, "F1_max": 360, "F2_min": 2600, "F2_max": 3000 },
+                "æ": { "F1": 775, "F2": 1900, "F1_min": 700, "F1_max": 850, "F2_min": 1700, "F2_max": 2100 },
+                "u": { "F1": 360, "F2": 975, "F1_min": 320, "F1_max": 400, "F2_min": 850, "F2_max": 1100 },
+                "ɔː": { "F1": 625, "F2": 1025, "F1_min": 550, "F1_max": 700, "F2_min": 900, "F2_max": 1150 },
+                "a": { "F1": 840, "F2": 1250, "F1_min": 780, "F1_max": 900, "F2_min": 1150, "F2_max": 1350 }
+            },
+            "어린이": {
+                "iː": { "F1": 380, "F2": 2900, "F1_min": 340, "F1_max": 420, "F2_min": 2700, "F2_max": 3100 },
+                "æ": { "F1": 875, "F2": 2100, "F1_min": 800, "F1_max": 950, "F2_min": 1900, "F2_max": 2300 },
+                "u": { "F1": 430, "F2": 1150, "F1_min": 400, "F1_max": 460, "F2_min": 1050, "F2_max": 1250 },
+                "ɔː": { "F1": 725, "F2": 1175, "F1_min": 650, "F1_max": 800, "F2_min": 1050, "F2_max": 1300 },
+                "a": { "F1": 1025, "F2": 1400, "F1_min": 950, "F1_max": 1100, "F2_min": 1300, "F2_max": 1500 }
+            }
+        },
+        "Korean": {
+            "성인 남자": {
+                "이": { "F1": 300, "F2": 2100, "F1_min": 260, "F1_max": 340, "F2_min": 1900, "F2_max": 2300 },
+                "애": { "F1": 585, "F2": 1950, "F1_min": 520, "F1_max": 650, "F2_min": 1800, "F2_max": 2100 },
+                "우": { "F1": 340, "F2": 950, "F1_min": 300, "F1_max": 380, "F2_min": 800, "F2_max": 1100 },
+                "어": { "F1": 575, "F2": 1150, "F1_min": 500, "F1_max": 650, "F2_min": 1000, "F2_max": 1300 },
+                "아": { "F1": 725, "F2": 1350, "F1_min": 650, "F1_max": 800, "F2_min": 1200, "F2_max": 1500 }
+            },
+            "성인 여자": {
+                "이": { "F1": 340, "F2": 2450, "F1_min": 300, "F1_max": 380, "F2_min": 2200, "F2_max": 2700 },
+                "애": { "F1": 680, "F2": 2150, "F1_min": 600, "F1_max": 760, "F2_min": 2000, "F2_max": 2300 },
+                "우": { "F1": 380, "F2": 1125, "F1_min": 340, "F1_max": 420, "F2_min": 950, "F2_max": 1300 },
+                "어": { "F1": 625, "F2": 1250, "F1_min": 550, "F1_max": 700, "F2_min": 1100, "F2_max": 1400 },
+                "아": { "F1": 825, "F2": 1500, "F1_min": 750, "F1_max": 900, "F2_min": 1300, "F2_max": 1700 }
+            },
+            "어린이": {
+                "이": { "F1": 420, "F2": 2850, "F1_min": 380, "F1_max": 460, "F2_min": 2600, "F2_max": 3100 },
+                "애": { "F1": 775, "F2": 2275, "F1_min": 700, "F1_max": 850, "F2_min": 2100, "F2_max": 2450 },
+                "우": { "F1": 470, "F2": 1350, "F1_min": 420, "F1_max": 520, "F2_min": 1200, "F2_max": 1500 },
+                "어": { "F1": 725, "F2": 1450, "F1_min": 650, "F1_max": 800, "F2_min": 1300, "F2_max": 1600 },
+                "아": { "F1": 975, "F2": 1675, "F1_min": 900, "F1_max": 1050, "F2_min": 1500, "F2_max": 1850 }
+            }
+        }
+    };
+
+    // D3 Chart Setup
+    const W = 900, H = 640, M = {t:20, r:30, b:40, l:50};
+    const plotW = W - M.l - M.r, plotH = H - M.t - M.b;
+
+    const g = svg.append('g').attr('transform', `translate(${M.l},${M.t})`);
+    
+    const x = d3.scaleLinear().range([0, plotW]);
+    const y = d3.scaleLinear().range([plotH, 0]);
+
+    const xAxis = d3.axisBottom(x).ticks(10).tickFormat(d3.format('.0f'));
+    const yAxis = d3.axisLeft(y).ticks(10).tickFormat(d3.format('.0f'));
+
+    const xAxisGroup = g.append('g').attr('transform', `translate(0,${plotH})`).attr('class','axis x-axis');
+    const yAxisGroup = g.append('g').attr('class','axis y-axis');
+    
+    xAxisGroup.append('text').attr('x', plotW-5).attr('y', 32).attr('text-anchor','end').attr('fill','#334155').text('F2 (Hz)');
+    yAxisGroup.append('text').attr('x', 0).attr('y', -8).attr('text-anchor','start').attr('fill','#334155').text('F1 (Hz)');
+
+    const enGroup = g.append('g').attr('class','targets-en');
+    const koGroup = g.append('g').attr('class','targets-ko');
+    const livePoint = g.append('circle').attr('class','livePoint').attr('r',10).style('display','none');
+
+    function updateAxes() {
+        const enVowels = VOWEL_TARGETS.English[currentSpeakerGroup];
+        const koVowels = VOWEL_TARGETS.Korean[currentSpeakerGroup];
+        const allTargetsForGroup = [
+            ...Object.values(enVowels),
+            ...Object.values(koVowels)
+        ];
+
+        if (allTargetsForGroup.length === 0) return;
+
+        const f1Min = d3.min(allTargetsForGroup, d => d.F1_min) - 100;
+        const f1Max = d3.max(allTargetsForGroup, d => d.F1_max) + 100;
+        const f2Min = d3.min(allTargetsForGroup, d => d.F2_min) - 100;
+        const f2Max = d3.max(allTargetsForGroup, d => d.F2_max) + 100;
+
+        x.domain([f2Max, f2Min]);
+        y.domain([f1Max, f1Min]);
+
+        xAxisGroup.transition().duration(500).call(xAxis);
+        yAxisGroup.transition().duration(500).call(yAxis);
+    }
+
+    function renderTargets(){
+        const enData = selectedTargets.filter(t => t.lang === 'English');
+        const koData = selectedTargets.filter(t => t.lang === 'Korean');
+
+        const enE = enGroup.selectAll('ellipse').data(enData, d => d.vowel);
+        enE.enter().append('ellipse').attr('class','target').merge(enE)
+            .transition().duration(500)
+            .attr('fill', '#fca5a533').attr('stroke', '#ef4444')
+            .attr('cx', d => x(d.F2))
+            .attr('cy', d => y(d.F1))
+            .attr('rx', d => Math.abs(x(d.F2_max) - x(d.F2_min)) / 2)
+            .attr('ry', d => Math.abs(y(d.F1_max) - y(d.F1_min)) / 2);
+        enE.exit().transition().duration(500).attr('r', 0).remove();
+
+        const enT = enGroup.selectAll('text').data(enData, d => d.vowel);
+        enT.enter().append('text').attr('class','legend').attr('text-anchor','middle').merge(enT)
+            .transition().duration(500)
+            .attr('x', d => x(d.F2)).attr('y', d => y(d.F1) + 6).text(d => d.vowel);
+        enT.exit().transition().duration(500).style('opacity', 0).remove();
+
+        const koE = koGroup.selectAll('ellipse').data(koData, d => d.vowel);
+        koE.enter().append('ellipse').attr('class','target').merge(koE)
+            .transition().duration(500)
+            .attr('fill', '#93c5fd33').attr('stroke', '#3b82f6')
+            .attr('cx', d => x(d.F2))
+            .attr('cy', d => y(d.F1))
+            .attr('rx', d => Math.abs(x(d.F2_max) - x(d.F2_min)) / 2)
+            .attr('ry', d => Math.abs(y(d.F1_max) - y(d.F1_min)) / 2);
+        koE.exit().transition().duration(500).attr('r', 0).remove();
+
+        const koT = koGroup.selectAll('text').data(koData, d => d.vowel);
+        koT.enter().append('text').attr('class','legend').attr('text-anchor','middle').merge(koT)
+            .transition().duration(500)
+            .attr('x', d => x(d.F2)).attr('y', d => y(d.F1) + 6).text(d => d.vowel);
+        koT.exit().transition().duration(500).style('opacity', 0).remove();
+    }
+
+    function buildSpeakerSelector() {
+        if (!VOWEL_TARGETS.English) return;
+        speakerTypeEl.innerHTML = '';
+        Object.keys(VOWEL_TARGETS.English).forEach(group => {
+            const btn = document.createElement('span');
+            btn.className = 'pill';
+            btn.textContent = group;
+            if (group === currentSpeakerGroup) btn.classList.add('active');
+            btn.onclick = () => {
+                currentSpeakerGroup = group;
+                const enVowels = VOWEL_TARGETS.English[currentSpeakerGroup];
+                const koVowels = VOWEL_TARGETS.Korean[currentSpeakerGroup];
+                selectedTargets = [
+                    ...Object.entries(enVowels).map(([vowel, data]) => ({ vowel, ...data, lang: 'English' })),
+                    ...Object.entries(koVowels).map(([vowel, data]) => ({ vowel, ...data, lang: 'Korean' }))
+                ];
+                updateAxes();
+                buildSpeakerSelector();
+                buildTargetSelector();
+                renderTargets();
+                if (isRecording) {
+                    stopRecording();
+                    startRecording();
+                }
+            };
+            speakerTypeEl.appendChild(btn);
+        });
+    }
+
+    function buildTargetSelector(){
+        if (!VOWEL_TARGETS.English) return;
+        enVowelsEl.innerHTML = '';
+        koVowelsEl.innerHTML = '';
+        allButtonContainerEl.innerHTML = '';
+
+        const enVowels = VOWEL_TARGETS.English[currentSpeakerGroup];
+        const koVowels = VOWEL_TARGETS.Korean[currentSpeakerGroup];
+        const allVowelsForSpeaker = [
+            ...Object.entries(enVowels).map(([vowel, data]) => ({ vowel, ...data, lang: 'English' })),
+            ...Object.entries(koVowels).map(([vowel, data]) => ({ vowel, ...data, lang: 'Korean' }))
+        ];
+
+        const allBtn = document.createElement('span');
+        allBtn.className = 'pill';
+        allBtn.textContent = 'All';
+        allBtn.onclick = () => {
+            if (selectedTargets.length === allVowelsForSpeaker.length) {
+                selectedTargets = [];
+            } else {
+                selectedTargets = [...allVowelsForSpeaker];
+            }
+            buildTargetSelector();
+            renderTargets();
+        };
+        allButtonContainerEl.appendChild(allBtn);
+
+        Object.entries(enVowels).forEach(([vowel, data]) => {
+            const targetData = { vowel, ...data, lang: 'English' };
+            const btn = createVowelButton(targetData);
+            enVowelsEl.appendChild(btn);
+        });
+
+        Object.entries(koVowels).forEach(([vowel, data]) => {
+            const targetData = { vowel, ...data, lang: 'Korean' };
+            const btn = createVowelButton(targetData);
+            koVowelsEl.appendChild(btn);
+        });
+    }
+
+    function createVowelButton(targetData) {
+        const btn = document.createElement('span');
+        btn.className = 'pill';
+        btn.textContent = targetData.vowel;
+        
+        const findIndex = selectedTargets.findIndex(t => t.vowel === targetData.vowel);
+        if (findIndex > -1) btn.classList.add('active');
+
+        btn.onclick = () => {
+            const findIndex = selectedTargets.findIndex(t => t.vowel === targetData.vowel);
+            if (findIndex > -1) {
+                selectedTargets.splice(findIndex, 1);
+            } else {
+                selectedTargets.push(targetData);
+            }
+            buildTargetSelector();
+            renderTargets();
+        };
+        return btn;
+    }
+
+    function isInsideTarget(f1, f2, target) {
+        const h = target.F2;
+        const k = target.F1;
+        const rx = (target.F2_max - target.F2_min) / 2;
+        const ry = (target.F1_max - target.F1_min) / 2;
+        if (rx <= 0 || ry <= 0) return false;
+        const term1 = Math.pow(f2 - h, 2) / Math.pow(rx, 2);
+        const term2 = Math.pow(f1 - k, 2) / Math.pow(ry, 2);
+        return (term1 + term2) <= 1;
+    }
+
+    function triggerSuccessAnimation(vowel) {
+        console.log(`Success on vowel: ${vowel}`);
+        const targetSelection = g.selectAll('.target').filter(d => d.vowel === vowel);
+
+        // Animate the circle
+        targetSelection
+            .transition()
+            .duration(200)
+            .attr('stroke-width', 5)
+            .attr('stroke', '#10b981')
+            .attr('fill', '#a7f3d0')
+            .transition()
+            .delay(1000)
+            .duration(500)
+            .attr('stroke-width', 2)
+            .attr('stroke', d => d.lang === 'English' ? '#ef4444' : '#3b82f6')
+            .attr('fill', d => d.lang === 'English' ? '#fca5a533' : '#93c5fd33');
+
+        // Add and animate the emoji
+        const targetData = targetSelection.datum();
+        if (!targetData) return;
+
+        const emoji = g.append('text')
+            .attr('x', x(targetData.F2))
+            .attr('y', y(targetData.F1))
+            .attr('text-anchor', 'middle')
+            .attr('dominant-baseline', 'central')
+            .style('font-size', '40px')
+            .style('opacity', 0)
+            .text('👍');
+
+        emoji.transition()
+            .duration(200)
+            .style('opacity', 1)
+            .transition()
+            .delay(1000)
+            .duration(500)
+            .style('opacity', 0)
+            .remove();
+    }
+
+    function checkTargetSuccess(f1, f2) {
+        if (f1 <= 0 || f2 <= 0) {
+            if (currentTargetVowel) {
+                currentTargetVowel = null;
+                inTargetSince = null;
+                successTriggeredForCurrentHold = false;
+            }
+            return;
+        }
+        let hitTarget = null;
+        for (const target of selectedTargets) {
+            if (isInsideTarget(f1, f2, target)) {
+                hitTarget = target;
+                break;
+            }
+        }
+        if (hitTarget) {
+            framesOutside = 0;
+            if (currentTargetVowel !== hitTarget.vowel) {
+                currentTargetVowel = hitTarget.vowel;
+                inTargetSince = Date.now();
+                successTriggeredForCurrentHold = false;
+            } else {
+                if (inTargetSince && !successTriggeredForCurrentHold) {
+                    const timeInTarget = Date.now() - inTargetSince;
+                    if (timeInTarget > 1000) {
+                        triggerSuccessAnimation(hitTarget.vowel);
+                        successTriggeredForCurrentHold = true;
+                    }
+                }
+            }
+        } else {
+            framesOutside++;
+            if (framesOutside > FRAMES_OUTSIDE_TOLERANCE) {
+                if (currentTargetVowel) {
+                    currentTargetVowel = null;
+                    inTargetSince = null;
+                    successTriggeredForCurrentHold = false;
+                }
+            }
+        }
+    }
+
+    function updateLivePoint(f1, f2) {
+        console.log("updateLivePoint called with f1:", f1, "f2:", f2);
+        if (f1 > 0 && f2 > 0) {
+            if (emaF1 === 0) { // Initialize EMA on first valid data
+                emaF1 = f1;
+                emaF2 = f2;
+            } else {
+                emaF1 = SMOOTHING_ALPHA * f1 + (1 - SMOOTHING_ALPHA) * emaF1;
+                emaF2 = SMOOTHING_ALPHA * f2 + (1 - SMOOTHING_ALPHA) * emaF2;
+            }
+            livePoint.style('display', '').attr('cx', x(emaF2)).attr('cy', y(emaF1));
+            checkTargetSuccess(emaF1, emaF2);
+        } else {
+            livePoint.style('display', 'none');
+            checkTargetSuccess(f1, f2);
+        }
+    }
+
+    function updateAIFeedback(f1, f2) {
+        const initialMessageEl = document.getElementById('feedback-initial-message');
+        if (selectedTargets.length !== 1) {
+            feedbackF1El.innerHTML = "";
+            feedbackF2El.innerHTML = "";
+            initialMessageEl.style.display = 'block';
+            return;
+        }
+        initialMessageEl.style.display = 'none';
+        const target = selectedTargets[0];
+        const deltaF1 = f1 - target.F1;
+        const deltaF2 = f2 - target.F2;
+        const f1Threshold = 40;
+        const f2Threshold = 80;
+        let f1Feedback = "";
+        let f2Feedback = "";
+
+        const degree = (delta, threshold) => {
+            const ratio = Math.abs(delta) / threshold;
+            if (ratio > 2.5) return "아주 많이";
+            if (ratio > 1.5) return "많이";
+            return "살짝";
+        }
+
+        if (Math.abs(deltaF1) < f1Threshold) {
+            f1Feedback = "<span style='color:green'>좋은 높이입니다!</span>";
+        } else if (deltaF1 > f1Threshold) {
+            f1Feedback = `턱을 ${degree(deltaF1, f1Threshold)} <b style='color:var(--accent)'>내려서</b> 입을 더 벌리세요.`;
+        } else if (deltaF1 < -f1Threshold) {
+            f1Feedback = `턱을 ${degree(deltaF1, f1Threshold)} <b style='color:var(--accent)'>올려서</b> 입을 덜 벌리세요.`;
+        }
+
+        if (Math.abs(deltaF2) < f2Threshold) {
+            f2Feedback = "<span style='color:green'>좋은 위치입니다!</span>";
+        } else if (deltaF2 > f2Threshold) {
+            f2Feedback = `혀를 ${degree(deltaF2, f2Threshold)} <b style='color:var(--accent)'>뒤로</b> 보내세요.`;
+        } else if (deltaF2 < -f2Threshold) {
+            f2Feedback = `혀를 ${degree(deltaF2, f2Threshold)} <b style='color:var(--accent)'>앞으로</b> 보내세요.`;
+        }
+
+        feedbackF1El.innerHTML = f1Feedback;
+        feedbackF2El.innerHTML = f2Feedback;
+    }
+
+    function drawSpectrogram() {
+        if (!isRecording) return;
+        spectrogramFrameId = requestAnimationFrame(drawSpectrogram);
+        const bufferLength = analyser.frequencyBinCount;
+        const dataArray = new Uint8Array(bufferLength);
+        analyser.getByteFrequencyData(dataArray);
+
+        const canvasCtx = spectrogramCanvas.getContext('2d');
+        const width = spectrogramCanvas.width;
+        const height = spectrogramCanvas.height;
+
+        const tempCanvas = document.createElement('canvas');
+        tempCanvas.width = width; tempCanvas.height = height;
+        const tempCtx = tempCanvas.getContext('2d');
+        tempCtx.drawImage(spectrogramCanvas, 0, 0, width, height);
+
+        canvasCtx.clearRect(0,0,width,height);
+        canvasCtx.drawImage(tempCanvas, -1, 0, width, height);
+
+        for (let i = 0; i < bufferLength; i++) {
+            const v = dataArray[i] / 255.0;
+            const y = height - (i / bufferLength) * height;
+            const color = `hsl(${240 - v * 240}, 100%, 50%)`;
+            canvasCtx.fillStyle = color;
+            canvasCtx.fillRect(width - 1, y, 1, 1);
+        }
+    }
+
+    function setupWebSocket(speakerGroup) {
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        const url = `${wsProtocol}//${window.location.host}/ws/${encodeURIComponent(speakerGroup)}`;
+        socket = new WebSocket(url);
+
+        socket.onopen = () => {
+            console.log(`WebSocket connection established for ${speakerGroup}.`);
+        };
+        socket.onclose = () => {
+            console.log("WebSocket connection closed.");
+            if(isRecording) stopRecording();
+        };
+        socket.onerror = (error) => {
+            console.error("WebSocket Error: ", error);
+        };
+
+        socket.onmessage = (event) => {
+            console.log("Received data:", event.data);
+            const data = JSON.parse(event.data);
+            resultsDiv.innerHTML = `F1: <span style="color:var(--accent)">${data.f1_server.toFixed(0)}</span> Hz, F2: <span style="color:var(--accent)">${data.f2_server.toFixed(0)}</span> Hz`;
+            
+            updateLivePoint(data.f1_server, data.f2_server);
+            if(data.f1_server > 0 && data.f2_server > 0) {
+                sessionPoints.push({ x: Math.round(x(data.f2_server) + M.l), y: Math.round(y(data.f1_server) + M.t), value: 5 });
+                updateAIFeedback(data.f1_server, data.f2_server);
+            }
+        };
+    }
+
+    function createWavBlob(pcmData, sampleRate) {
+        const header = new ArrayBuffer(44);
+        const view = new DataView(header);
+        const writeString = (view, offset, string) => { for (let i = 0; i < string.length; i++) { view.setUint8(offset + i, string.charCodeAt(i)); } };
+        writeString(view, 0, 'RIFF');
+        view.setUint32(4, 36 + pcmData.length * 2, true);
+        writeString(view, 8, 'WAVE');
+        writeString(view, 12, 'fmt ');
+        view.setUint32(16, 16, true);
+        view.setUint16(20, 1, true);
+        view.setUint16(22, 1, true);
+        view.setUint32(24, sampleRate, true);
+        view.setUint32(28, sampleRate * 2, true);
+        view.setUint16(32, 2, true);
+        view.setUint16(34, 16, true);
+        writeString(view, 36, 'data');
+        view.setUint32(40, pcmData.length * 2, true);
+        const pcm = new Int16Array(pcmData.length);
+        for (let i = 0; i < pcmData.length; i++) {
+            let s = Math.max(-1, Math.min(1, pcmData[i]));
+            pcm[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+        }
+        return new Blob([view, pcm], { type: 'audio/wav' });
+    }
+
+    async function startRecording() {
+        console.log("startRecording called");
+        if (audioContext && audioContext.state === 'closed') {
+            audioContext = null;
+        }
+        try {
+            if (!audioContext) {
+                audioContext = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation:false, noiseSuppression:true, autoGainControl:false, channelCount:1, sampleRate: audioContext.sampleRate }});
+            micStream = stream;
+
+            setupWebSocket(currentSpeakerGroup);
+
+            analyser = audioContext.createAnalyser();
+            analyser.fftSize = 2048;
+            analyser.smoothingTimeConstant = 0.5;
+
+            mic  = audioContext.createMediaStreamSource(stream);
+            scriptProcessor = audioContext.createScriptProcessor(4096, 1, 1);
+            scriptProcessor.onaudioprocess = (e) => {
+                const inputData = e.inputBuffer.getChannelData(0);
+                if (socket && socket.readyState === WebSocket.OPEN) {
+                    const wavBlob = createWavBlob(inputData, audioContext.sampleRate);
+                    socket.send(wavBlob);
+                }
+            };
+
+            mic.connect(analyser);
+            mic.connect(scriptProcessor);
+            scriptProcessor.connect(audioContext.destination);
+
+            isRecording = true;
+            controlButton.classList.add('stop');
+            // Previous heatmap remains visible until the new one is generated.
+            sessionPoints = []; // Clear points for new session
+            if (heatmapInstance) {
+                heatmapInstance.setData({ max: 0, data: [] });
+            }
+            drawSpectrogram();
+        } catch (err) {
+            console.error("Error accessing microphone:", err);
+            alert("마이크에 접근할 수 없습니다. 권한을 확인해주세요.");
+        }
+    }
+
+    function stopRecording() {
+        console.log("stopRecording called");
+        if (isRecording) {
+            if (socket) socket.close();
+            if (micStream) micStream.getTracks().forEach(track => track.stop());
+            if (mic) mic.disconnect();
+            if (scriptProcessor) scriptProcessor.disconnect();
+            // Do NOT close the audioContext here to allow restarting
+            if (spectrogramFrameId) cancelAnimationFrame(spectrogramFrameId);
+            livePoint.style('display', 'none');
+            isRecording = false;
+            controlButton.classList.remove('stop');
+            resultsDiv.innerHTML = 'F1: - Hz, F2: - Hz';
+            feedbackF1El.innerHTML = "";
+            feedbackF2El.innerHTML = "";
+            document.getElementById('feedback-initial-message').style.display = 'block';
+            emaF1 = 0; emaF2 = 0;
+
+            // Draw heatmap
+            if (sessionPoints.length > 0) {
+                // Create a temporary, off-screen container for the heatmap canvas
+                let tempContainer = document.getElementById('heatmap-temp-container');
+                if (!tempContainer) {
+                    tempContainer = document.createElement('div');
+                    tempContainer.id = 'heatmap-temp-container';
+                    tempContainer.style.position = 'absolute';
+                    tempContainer.style.left = '-9999px'; // Move it off-screen
+                    document.body.appendChild(tempContainer);
+                }
+
+                // Create a new heatmap instance each time to ensure it's clean
+                const heatmap = h337.create({
+                    container: tempContainer,
+                    width: W,
+                    height: H,
+                    radius: 40,
+                    maxOpacity: .8,
+                    minOpacity: 0,
+                    blur: .9,
+                    gradient: { .25: "rgb(0,0,255)", .55: "rgb(0,255,0)", .85: "yellow", 1.0: "rgb(255,0,0)"}
+                });
+
+                heatmap.setData({
+                    max: 20,
+                    data: sessionPoints
+                });
+
+                const heatmapDataURL = heatmap.getDataURL();
+
+                // Create a new canvas to compose the heatmap and axes
+                const finalCanvas = document.createElement('canvas');
+                finalCanvas.width = W;
+                finalCanvas.height = H;
+                const ctx = finalCanvas.getContext('2d');
+
+                // Fill background
+                ctx.fillStyle = 'white';
+                ctx.fillRect(0, 0, W, H);
+
+                const heatmapImage = new Image();
+                heatmapImage.onload = () => {
+                    // Draw the heatmap image
+                    ctx.drawImage(heatmapImage, 0, 0);
+
+                    // Draw Axes
+                    ctx.fillStyle = '#334155';
+                    ctx.font = '12px system-ui';
+
+                    // Y-axis (F1)
+                    const yTicks = y.ticks(10);
+                    ctx.textAlign = 'right';
+                    ctx.textBaseline = 'middle';
+                    yTicks.forEach(tick => {
+                        ctx.fillText(tick, M.l - 8, y(tick) + M.t);
+                    });
+                    ctx.save();
+                    ctx.translate(15, M.t + plotH / 2);
+                    ctx.rotate(-Math.PI / 2);
+                    ctx.textAlign = 'center';
+                    ctx.fillText('F1 (Hz)', 0, 0);
+                    ctx.restore();
+
+                    // X-axis (F2)
+                    const xTicks = x.ticks(10);
+                    ctx.textAlign = 'center';
+                    ctx.textBaseline = 'top';
+                    xTicks.forEach(tick => {
+                        ctx.fillText(tick, x(tick) + M.l, M.t + plotH + 8);
+                    });
+                    ctx.fillText('F2 (Hz)', M.l + plotW / 2, M.t + plotH + 30);
+
+                    // Display the final composed image
+                    const imgContainer = document.getElementById('heatmap-new-container');
+                    if (imgContainer) {
+                        imgContainer.innerHTML = '<h4 style="margin-top:0;">지난 발음 히트맵</h4>';
+                        const img = document.createElement('img');
+                        img.src = finalCanvas.toDataURL();
+                        img.style.width = '100%';
+                        img.style.maxWidth = '600px';
+                        img.style.borderRadius = '8px';
+                        img.style.border = '1px solid #e5e7eb';
+                        imgContainer.appendChild(img);
+                    }
+                };
+                heatmapImage.src = heatmapDataURL;
+
+                // Clean up instance container
+                tempContainer.innerHTML = '';
+            }        }
+    }
+
+    controlButton.addEventListener('click', () => {
+        if (isRecording) {
+            stopRecording();
+        } else {
+            startRecording();
+        }
+    });
+
+    // Initial Render
+    document.addEventListener('DOMContentLoaded', () => {
+        const enVowels = VOWEL_TARGETS.English[currentSpeakerGroup];
+        const koVowels = VOWEL_TARGETS.Korean[currentSpeakerGroup];
+        selectedTargets = [
+            ...Object.entries(enVowels).map(([vowel, data]) => ({ vowel, ...data, lang: 'English' })),
+            ...Object.entries(koVowels).map(([vowel, data]) => ({ vowel, ...data, lang: 'Korean' }))
+        ];
+
+        updateAxes();
+        buildSpeakerSelector();
+        buildTargetSelector();
+        renderTargets();
+        document.getElementById('feedback-initial-message').style.display = 'block';
+    });
+
+</script>
+</body>
+</html>
